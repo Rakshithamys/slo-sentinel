@@ -1,0 +1,80 @@
+// Declarative pipeline: test, validate monitoring config, build, smoke test,
+// and deploy to Kubernetes only from main and only when the error budget allows it.
+pipeline {
+  agent any
+
+  options {
+    timestamps()
+    timeout(time: 30, unit: 'MINUTES')
+    disableConcurrentBuilds()
+  }
+
+  environment {
+    IMAGE = "ghcr.io/your-user/slo-sentinel"
+    TAG = "${env.GIT_COMMIT?.take(7) ?: 'dev'}"
+    PROMETHEUS_URL = "http://prometheus.monitoring.svc:9090"
+  }
+
+  stages {
+    stage('Test') {
+      steps {
+        sh 'python3 -m unittest discover -s tests -t . -v'
+        sh 'shellcheck scripts/*.sh'
+      }
+    }
+
+    stage('Validate monitoring config') {
+      steps {
+        sh '''
+          docker run --rm -v "$PWD/monitoring:/m:ro" --entrypoint promtool prom/prometheus:v2.55.1 \
+            check rules /m/rules/slo_rules.yml /m/rules/service_alerts.yml
+          docker run --rm -v "$PWD/monitoring:/m:ro" --entrypoint amtool prom/alertmanager:v0.27.0 \
+            check-config /m/alertmanager.yml
+        '''
+      }
+    }
+
+    stage('Build image') {
+      steps {
+        sh 'docker build --build-arg APP_VERSION=$TAG -t $IMAGE:$TAG .'
+      }
+    }
+
+    stage('Smoke test') {
+      steps {
+        sh '''
+          docker rm -f orders-smoke >/dev/null 2>&1 || true
+          docker run -d --name orders-smoke -p 18080:8080 $IMAGE:$TAG
+          scripts/smoke_test.sh http://localhost:18080
+        '''
+      }
+      post {
+        always { sh 'docker logs orders-smoke || true; docker rm -f orders-smoke || true' }
+      }
+    }
+
+    stage('Error budget gate') {
+      when { branch 'main' }
+      steps {
+        // Exit 1 = budget exhausted: only reliability fixes ship until it recovers.
+        sh 'python3 scripts/error_budget.py --slo 99.5 --prometheus $PROMETHEUS_URL --window 30d'
+      }
+    }
+
+    stage('Deploy') {
+      when { branch 'main' }
+      steps {
+        sh '''
+          docker push $IMAGE:$TAG
+          kubectl -n orders set image deployment/orders-api orders-api=$IMAGE:$TAG
+          kubectl -n orders rollout status deployment/orders-api --timeout=180s
+        '''
+      }
+      post {
+        failure {
+          sh 'kubectl -n orders rollout undo deployment/orders-api'
+        }
+      }
+    }
+  }
+}

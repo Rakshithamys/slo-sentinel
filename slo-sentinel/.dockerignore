@@ -1,0 +1,7 @@
+.git
+.github
+docs
+k8s
+monitoring
+**/__pycache__
+*.md

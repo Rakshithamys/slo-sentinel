@@ -1,0 +1,32 @@
+# Routes pages and tickets to different receivers. The receivers here have no
+# integrations so the stack runs offline; add a Slack/PagerDuty/email config
+# to each receiver to get real notifications, for example:
+#
+#   receivers:
+#     - name: pager
+#       pagerduty_configs:
+#         - routing_key: <your-integration-key>
+#     - name: tickets
+#       slack_configs:
+#         - api_url: <your-webhook-url>
+#           channel: "#orders-api-alerts"
+route:
+  receiver: tickets
+  group_by: ["alertname", "slo"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="page"']
+      receiver: pager
+      repeat_interval: 1h
+
+# While the service is down, the SLO burn alerts add nothing new: mute them.
+inhibit_rules:
+  - source_matchers: ['alertname="OrdersApiDown"']
+    target_matchers: ['alertname=~"ErrorBudgetBurn.*|LatencyBudgetBurn.*"']
+    equal: ["environment"]
+
+receivers:
+  - name: pager
+  - name: tickets

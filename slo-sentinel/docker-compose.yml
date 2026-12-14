@@ -1,0 +1,81 @@
+# Local SRE stack: the service, steady load, Prometheus, Alertmanager, Grafana.
+#   docker compose up -d --build
+#   Grafana      http://localhost:3000   (admin / admin)
+#   Prometheus   http://localhost:9090
+#   Alertmanager http://localhost:9093
+#   orders-api   http://localhost:8080
+#
+# Inject a failure without code changes, for example:
+#   ERROR_RATE=0.1 docker compose up -d orders-api
+#   EXTRA_LATENCY_MS=400 docker compose up -d orders-api
+services:
+  orders-api:
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-1.0.0}
+    environment:
+      ERROR_RATE: ${ERROR_RATE:-0.002}
+      EXTRA_LATENCY_MS: ${EXTRA_LATENCY_MS:-0}
+      LATENCY_JITTER_MS: ${LATENCY_JITTER_MS:-40}
+      SHUTDOWN_GRACE_SECONDS: "5"
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  loadgen:
+    image: curlimages/curl:8.11.1
+    depends_on:
+      - orders-api
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          for p in /api/orders /api/orders/7 /api/orders/42 /api/orders/5000; do
+            curl -s -o /dev/null --max-time 5 "http://orders-api:8080$${p}"
+          done
+          sleep 0.2
+        done
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=35d
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "9093:9093"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/slo-overview.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:

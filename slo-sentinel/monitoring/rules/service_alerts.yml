@@ -1,0 +1,39 @@
+# Symptom alerts that do not depend on the SLO maths.
+groups:
+  - name: orders-api-service
+    rules:
+      - alert: OrdersApiDown
+        expr: up{job="orders-api"} == 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "orders-api target {{ $labels.instance }} is not reachable"
+          description: "Prometheus has failed to scrape {{ $labels.instance }} for 1 minute."
+          runbook_url: "https://github.com/<your-user>/slo-sentinel/blob/main/docs/runbooks/service-down.md"
+
+      - alert: OrdersApiNoTraffic
+        expr: sum(rate(http_requests_total{job="orders-api",route=~"/api/.*"}[10m])) == 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "orders-api has received no /api traffic for 15 minutes"
+          description: "Either clients cannot reach the service (DNS, ingress, load balancer) or traffic really stopped. Silent failures hide here."
+
+      - alert: OrdersApiTooManyInFlight
+        expr: sum(http_requests_in_flight{job="orders-api"}) > 50
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "orders-api has more than 50 requests in flight"
+          description: "Requests are piling up, usually because a dependency is slow. Check latency panels before scaling."
+
+      - alert: OrdersApiRestarted
+        expr: changes(process_start_time_seconds{job="orders-api"}[15m]) > 2
+        labels:
+          severity: ticket
+        annotations:
+          summary: "orders-api {{ $labels.instance }} restarted more than twice in 15 minutes"
+          description: "Possible crash loop. Check container logs and recent deploys."

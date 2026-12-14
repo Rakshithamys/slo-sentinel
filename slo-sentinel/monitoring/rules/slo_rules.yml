@@ -1,0 +1,175 @@
+# SLOs for orders-api (see docs/slo.md)
+#   Availability: 99.5% of /api requests succeed (non-5xx) over 30 days.
+#                 Error budget = 0.5% of requests.
+#   Latency:      99% of /api requests complete within 300 ms over 30 days.
+#                 Error budget = 1% of requests.
+#
+# Alerts use multi-window, multi-burn-rate rules (Google SRE workbook, ch. 5):
+# a long window proves the burn is significant, a short window proves it is
+# still happening, so alerts fire fast and resolve fast.
+#
+#   burn rate 14.4 for 1h  -> 2% of the 30-day budget gone  -> page
+#   burn rate 6    for 6h  -> 5% of the 30-day budget gone  -> page
+#   burn rate 3    for 1d  -> 10% of the 30-day budget gone -> ticket
+#   burn rate 1    for 3d  -> 10% of the 30-day budget gone -> ticket
+
+groups:
+  - name: orders-api-sli-availability
+    interval: 30s
+    rules:
+      - record: slo:sli_error:ratio_rate5m
+        expr: |
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*",code=~"5.."}[5m]))
+          /
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*"}[5m]))
+      - record: slo:sli_error:ratio_rate30m
+        expr: |
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*",code=~"5.."}[30m]))
+          /
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*"}[30m]))
+      - record: slo:sli_error:ratio_rate1h
+        expr: |
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*",code=~"5.."}[1h]))
+          /
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*"}[1h]))
+      - record: slo:sli_error:ratio_rate2h
+        expr: |
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*",code=~"5.."}[2h]))
+          /
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*"}[2h]))
+      - record: slo:sli_error:ratio_rate6h
+        expr: |
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*",code=~"5.."}[6h]))
+          /
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*"}[6h]))
+      - record: slo:sli_error:ratio_rate1d
+        expr: |
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*",code=~"5.."}[1d]))
+          /
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*"}[1d]))
+      - record: slo:sli_error:ratio_rate3d
+        expr: |
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*",code=~"5.."}[3d]))
+          /
+          sum(rate(http_requests_total{job="orders-api",route=~"/api/.*"}[3d]))
+      - record: slo:error_budget_remaining:ratio30d
+        expr: |
+          1 - (
+            (
+              sum(increase(http_requests_total{job="orders-api",route=~"/api/.*",code=~"5.."}[30d]))
+              /
+              sum(increase(http_requests_total{job="orders-api",route=~"/api/.*"}[30d]))
+            ) / 0.005
+          )
+
+  - name: orders-api-sli-latency
+    interval: 30s
+    rules:
+      - record: slo:sli_latency_bad:ratio_rate5m
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="orders-api",route=~"/api/.*",le="0.3"}[5m]))
+            /
+            sum(rate(http_request_duration_seconds_count{job="orders-api",route=~"/api/.*"}[5m]))
+          )
+      - record: slo:sli_latency_bad:ratio_rate1h
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="orders-api",route=~"/api/.*",le="0.3"}[1h]))
+            /
+            sum(rate(http_request_duration_seconds_count{job="orders-api",route=~"/api/.*"}[1h]))
+          )
+      - record: slo:sli_latency_bad:ratio_rate30m
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="orders-api",route=~"/api/.*",le="0.3"}[30m]))
+            /
+            sum(rate(http_request_duration_seconds_count{job="orders-api",route=~"/api/.*"}[30m]))
+          )
+      - record: slo:sli_latency_bad:ratio_rate6h
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{job="orders-api",route=~"/api/.*",le="0.3"}[6h]))
+            /
+            sum(rate(http_request_duration_seconds_count{job="orders-api",route=~"/api/.*"}[6h]))
+          )
+
+  - name: orders-api-slo-alerts
+    rules:
+      - alert: ErrorBudgetBurnFast
+        expr: |
+          slo:sli_error:ratio_rate1h > (14.4 * 0.005)
+          and
+          slo:sli_error:ratio_rate5m > (14.4 * 0.005)
+        for: 2m
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: "orders-api is burning its availability error budget 14x too fast"
+          description: "Error ratio over 1h is {{ $value | humanizePercentage }}. At this rate the 30-day budget is gone in about 2 days."
+          runbook_url: "https://github.com/<your-user>/slo-sentinel/blob/main/docs/runbooks/error-budget-burn.md"
+
+      - alert: ErrorBudgetBurnMedium
+        expr: |
+          slo:sli_error:ratio_rate6h > (6 * 0.005)
+          and
+          slo:sli_error:ratio_rate30m > (6 * 0.005)
+        for: 15m
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: "orders-api is burning its availability error budget 6x too fast"
+          description: "Error ratio over 6h is {{ $value | humanizePercentage }}. At this rate the 30-day budget is gone in about 5 days."
+          runbook_url: "https://github.com/<your-user>/slo-sentinel/blob/main/docs/runbooks/error-budget-burn.md"
+
+      - alert: ErrorBudgetBurnSlow
+        expr: |
+          (
+            slo:sli_error:ratio_rate1d > (3 * 0.005)
+            and
+            slo:sli_error:ratio_rate2h > (3 * 0.005)
+          )
+          or
+          (
+            slo:sli_error:ratio_rate3d > (1 * 0.005)
+            and
+            slo:sli_error:ratio_rate6h > (1 * 0.005)
+          )
+        for: 1h
+        labels:
+          severity: ticket
+          slo: availability
+        annotations:
+          summary: "orders-api is slowly using up its availability error budget"
+          description: "The service is on track to miss its 99.5% SLO this month. Investigate during working hours."
+          runbook_url: "https://github.com/<your-user>/slo-sentinel/blob/main/docs/runbooks/error-budget-burn.md"
+
+      - alert: LatencyBudgetBurnFast
+        expr: |
+          slo:sli_latency_bad:ratio_rate1h > (14.4 * 0.01)
+          and
+          slo:sli_latency_bad:ratio_rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+          slo: latency
+        annotations:
+          summary: "orders-api requests are too slow (latency SLO burning 14x)"
+          description: "{{ $value | humanizePercentage }} of /api requests over the last hour took longer than 300 ms."
+          runbook_url: "https://github.com/<your-user>/slo-sentinel/blob/main/docs/runbooks/high-latency.md"
+
+      - alert: LatencyBudgetBurnMedium
+        expr: |
+          slo:sli_latency_bad:ratio_rate6h > (6 * 0.01)
+          and
+          slo:sli_latency_bad:ratio_rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: page
+          slo: latency
+        annotations:
+          summary: "orders-api requests are too slow (latency SLO burning 6x)"
+          description: "{{ $value | humanizePercentage }} of /api requests over 6 hours took longer than 300 ms."
+          runbook_url: "https://github.com/<your-user>/slo-sentinel/blob/main/docs/runbooks/high-latency.md"
